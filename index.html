@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Labour Manager</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style type="text/tailwindcss">
+.in{@apply w-full border border-slate-300 rounded-md px-3 py-2 bg-white}
+.btn{@apply bg-teal-800 text-white rounded-md px-4 py-2 font-medium disabled:opacity-50}
+.lk{@apply text-teal-800 underline mr-3}
+.box{@apply bg-white border border-slate-200 rounded-lg p-4}
+@media print{.no-print{display:none!important}}
+</style></head>
+<body class="bg-slate-100 text-slate-900"><div id="root"></div>
+<script>
+// 1. Put your Supabase details here
+const URL_ = 'https://YOUR-PROJECT.supabase.co', KEY = 'YOUR-ANON-KEY';
+
+const db = supabase.createClient(URL_, KEY), html = htm.bind(React.createElement);
+const {useState, useEffect} = React;
+const roman = n => [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']]
+  .reduce((s,[v,r]) => { while (n >= v) { s += r; n -= v } return s }, '') || '0';
+const rs = n => '₹' + Number(n).toLocaleString('en-IN');
+const day = d => d.toLocaleDateString('en-CA');           // local YYYY-MM-DD
+const today = () => day(new Date());
+const show = d => d.split('-').reverse().join('/');        // DD/MM/YYYY
+const sum = (a, f) => Math.round(a.reduce((t,x) => t + Number(f(x)), 0) * 100) / 100;
+const has = (a,b) => String(a).toLowerCase().includes(b.toLowerCase());
+const run = async q => { const {data,error} = await q; if (error) { alert(error.code === '23505' ? 'This name or mobile number already exists.' : error.code === '23503' ? 'This has history, so it cannot be deleted. Mark the employee inactive instead.' : error.message); throw error } return data };
+const all = async t => { let out = [], i = 0, d; do { d = await run(db.from(t).select().order('id').range(i, i+999)); out = out.concat(d); i += 1000 } while (d.length === 1000); return out };
+
+const Photo = ({e, c='w-10 h-10'}) => e.photo_url
+  ? html`<img src=${e.photo_url} alt=${e.name} class="${c} rounded-full object-cover"/>`
+  : html`<div class="${c} rounded-full bg-amber-200 grid place-items-center font-bold">${e.name[0]}</div>`;
+
+// Sortable table with Excel and PDF export. cols: [title, value, render?]
+function Table({name, cols, rows}) {
+  const [s, setS] = useState([0, 0]);
+  const list = s[1] ? [...rows].sort((a,b) => { const x = cols[s[0]][1](a), y = cols[s[0]][1](b); return (x > y ? 1 : x < y ? -1 : 0) * s[1] }) : rows;
+  const excel = () => { const c = cols.filter(c => c[0]), wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([c.map(x => x[0]), ...list.map(r => c.map(x => x[1](r)))]), 'Report');
+    XLSX.writeFile(wb, name + '-' + today() + '.xlsx') };
+  return html`<div class="box">
+    <div class="no-print text-right mb-2"><button class="lk" onClick=${excel}>Excel</button><button class="lk" onClick=${() => print()}>PDF / Print</button></div>
+    <div class="overflow-x-auto print:overflow-visible"><table class="w-full text-sm text-left whitespace-nowrap print:whitespace-normal">
+      <thead><tr class="border-b-2">${cols.map((c,i) => html`<th key=${i} class="p-2 cursor-pointer" onClick=${() => setS([i, s[0] === i && s[1] === 1 ? -1 : 1])}>${c[0]}</th>`)}</tr></thead>
+      <tbody>${list.map((r,i) => html`<tr key=${r.id || i} class="border-b">${cols.map((c,j) => html`<td key=${j} class="p-2">${c[2] ? c[2](r) : c[1](r)}</td>`)}</tr>`)}</tbody>
+    </table></div>${!rows.length && html`<p class="p-4 text-slate-500">Nothing to show yet.</p>`}</div>`;
+}
+
+// One form for employees, customers and payments. fields: [key,label,type,required]
+function Form({fields, init, onSave, label='Save'}) {
+  const [v, setV] = useState(init), [busy, setBusy] = useState(false);
+  const submit = async ev => { ev.preventDefault(); setBusy(true); try { await onSave(v); setV(init) } finally { setBusy(false) } };
+  const upload = async f => { if (!f) return; setBusy(true); try { const p = crypto.randomUUID() + '.' + f.name.split('.').pop();
+    await run(db.storage.from('photos').upload(p, f)); setV(o => ({...o, photo_url: db.storage.from('photos').getPublicUrl(p).data.publicUrl})) } finally { setBusy(false) } };
+  return html`<form class="box grid sm:grid-cols-3 gap-3 no-print" onSubmit=${submit}>
+    ${fields.map(([k,l,t='text',req]) => html`<label key=${k} class="text-sm">${l}
+      ${t === 'file' ? html`<input type="file" accept="image/*" class="in" onChange=${e => upload(e.target.files[0])}/>`
+      : Array.isArray(t) ? html`<select class="in" value=${v[k]} onChange=${e => setV({...v,[k]:e.target.value})}>${t.map(o => html`<option key=${o}>${o}</option>`)}</select>`
+      : html`<input class="in" type=${t} required=${req} min=${t === 'number' ? 0 : undefined} step="0.01" value=${v[k] ?? ''} onChange=${e => setV({...v,[k]:e.target.value})}/>`}</label>`)}
+    <button class="btn self-end" disabled=${busy}>${busy ? 'Please wait…' : label}</button></form>`;
+}
+const EMP = [['name','Name','text',true],['photo','Photo','file'],['mobile','Mobile','tel'],['address','Address'],['rate','Rate per shift (₹)','number',true],['joined','Joining date','date',true],['active','Status',['Active','Inactive']]];
+const CUST = [['name','Customer name','text',true],['mobile','Mobile','tel'],['address','Address']];
+
+function WorkForm({d, edit, done}) {
+  const blank = {work_date: today(), customer:'', site:'', address:'', description:'', bill:'', received:'', lines:[]};
+  const [w, setW] = useState(() => edit || JSON.parse(localStorage.getItem('draft') || 'null') || blank), [q, setQ] = useState(''), [busy, setBusy] = useState(false);
+  useEffect(() => { if (!edit) localStorage.setItem('draft', JSON.stringify(w)) }, [w]);
+  const set = (k,x) => setW({...w,[k]:x});
+  const found = q.trim() ? d.employees.filter(e => e.active && has(e.name,q.trim()) && !w.lines.some(l => l.employee_id === e.id)) : [];
+  const rate = l => l.rate ?? d.emp[l.employee_id]?.rate ?? 0;
+  const save = async ev => { ev.preventDefault(); if (!w.lines.length) return alert('Add at least one employee.'); setBusy(true);
+    try { await run(db.rpc('save_work', {p: {...w, bill: w.bill || 0, received: w.received || 0}})); if (!edit) localStorage.removeItem('draft'); await done() } finally { setBusy(false) } };
+  const inp = (k,l,t='text',req=true) => html`<label class="text-sm">${l}<input class="in" type=${t} required=${req} min="0" step="0.01" list=${k === 'customer' ? 'cl' : undefined} value=${w[k] ?? ''} onChange=${e => set(k,e.target.value)}/></label>`;
+  return html`<form class="box grid sm:grid-cols-2 gap-3" onSubmit=${save}>
+    ${inp('work_date','Work date','date')}${inp('customer','Customer name')}${inp('site','Work site name')}${inp('address','Site address','text',false)}
+    <datalist id="cl">${d.customers.map(c => html`<option key=${c.id} value=${c.name}/>`)}</datalist>
+    <div class="sm:col-span-2"><label class="text-sm">Add employee by name<input class="in" value=${q} onChange=${e => setQ(e.target.value)}/></label>
+      ${found.map(e => html`<button type="button" key=${e.id} class="flex gap-2 items-center p-2 w-full border-b" onClick=${() => { set('lines',[...w.lines,{employee_id:e.id,shifts:1}]); setQ('') }}><${Photo} e=${e}/>${e.name}</button>`)}
+      ${q && !found.length && html`<p class="text-sm text-red-700">No other active employee matches. New workers are added on the Employees page.</p>`}
+      ${w.lines.map((l,i) => { const e = d.emp[l.employee_id]; return e && html`<div key=${e.id} class="flex flex-wrap items-center gap-3 py-2 border-b"><${Photo} e=${e}/><b class="grow">${e.name}</b>
+        <select class="border rounded p-2" aria-label="Shifts" value=${l.shifts} onChange=${x => set('lines', w.lines.map((y,j) => j === i ? {...y,shifts:+x.target.value} : y))}>${[1,2,3,4,5,6,7,8,9,10].map(n => html`<option key=${n} value=${n}>${roman(n)}</option>`)}</select>
+        <span>${rs(l.shifts * rate(l))}</span><button type="button" class="lk" onClick=${() => set('lines', w.lines.filter((_,j) => j !== i))}>Remove</button></div>` })}
+      <p class="text-right font-bold pt-2">Shifts ${roman(sum(w.lines, l => l.shifts))}, wages ${rs(sum(w.lines, l => l.shifts * rate(l)))}</p></div>
+    ${inp('bill','Customer bill (₹)','number')}${inp('received','Received with this work (₹)','number',false)}
+    <label class="text-sm sm:col-span-2">Work description<textarea class="in" value=${w.description || ''} onChange=${e => set('description',e.target.value)}/></label>
+    <button class="btn" disabled=${busy}>Save work details</button></form>`;
+}
+
+function App() {
+  const [d, setD] = useState(null), [page, go] = useState('Dashboard'), [id, setId] = useState(null), [edit, setEdit] = useState(null), [menu, setMenu] = useState(false);
+  const [f, setF] = useState({from:'', to:'', customer:'', emp:'', q:''}), [rep, setRep] = useState('Daily work'), [q, setQ] = useState('');
+
+  const load = async () => {
+    const [employees,customers,works,lines,payments,receipts] = await Promise.all(['employees','customers','works','work_lines','payments','receipts'].map(all));
+    const by = a => Object.fromEntries(a.map(x => [x.id,x])), emp = by(employees), cus = by(customers), wk = by(works);
+    const rows = lines.map(l => { const w = wk[l.work_id]; return {...l, w, e: emp[l.employee_id], c: cus[w.customer_id], date: w.work_date, total: l.shifts * l.rate} }).sort((a,b) => a.date.localeCompare(b.date) || a.id - b.id);
+    employees.forEach(e => { const mine = rows.filter(r => r.employee_id === e.id), pay = payments.filter(p => p.employee_id === e.id);
+      e.shifts = sum(mine, r => r.shifts); e.earned = sum(mine, r => r.total);
+      e.advance = sum(pay.filter(p => p.type === 'Advance'), p => p.amount); e.salary = sum(pay.filter(p => p.type === 'Salary'), p => p.amount);
+      e.paid = sum(pay, p => p.amount); e.balance = sum([e.earned, -e.paid], x => x);
+      let left = e.paid;   // payments settle the oldest work first
+      mine.forEach(r => { r.status = left >= r.total ? 'Paid' : left > 0 ? 'Part paid' : 'Pending'; left -= r.total }) });
+    customers.forEach(c => { const mine = works.filter(w => w.customer_id === c.id);
+      c.jobs = mine.length; c.billed = sum(mine, w => w.bill); c.received = sum(receipts.filter(r => r.customer_id === c.id), r => r.amount); c.balance = sum([c.billed, -c.received], x => x) });
+    setD({employees,customers,works,payments,receipts,rows,emp,cus});
+  };
+  useEffect(() => { load() }, []);
+  if (!d) return html`<p class="p-8">Loading…</p>`;
+
+  const nav = (p, i=null) => { go(p); setId(i); setEdit(null); setMenu(false); scrollTo(0,0) };
+  const del = async (t, i) => { if (confirm('Delete this permanently?')) { await run(db.from(t).delete().eq('id', i)); await load() } };
+  const put = async (t, v, i) => { await run(i ? db.from(t).update(v).eq('id', i) : db.from(t).insert(v)); await load() };
+  const saveEmp = (v, i) => put('employees', {name:v.name.trim(), mobile:(v.mobile || '').trim(), address:v.address, rate:v.rate, joined:v.joined, photo_url:v.photo_url, active:v.active !== 'Inactive'}, i);
+  const saveCust = (v, i) => put('customers', {name:v.name.trim(), mobile:v.mobile, address:v.address}, i);
+  const editWork = w => { setEdit({...w, customer: d.cus[w.customer_id].name, received: d.receipts.find(r => r.work_id === w.id && r.from_form)?.amount || '', lines: d.rows.filter(r => r.work_id === w.id).map(r => ({employee_id:r.employee_id, shifts:r.shifts, rate:r.rate}))}); go('Add work') };
+
+  const who = e => html`<button class="flex gap-2 items-center" onClick=${() => nav('Employee',e.id)}><${Photo} e=${e}/><span class="underline">${e.name}</span></button>`;
+  const WORK = [['Work ID', r => r.work_id], ['Date', r => r.date, r => show(r.date)], ['Customer', r => r.c.name], ['Work site', r => r.w.site], ['Employee', r => r.e.name], ['', () => '', r => html`<${Photo} e=${r.e}/>`], ['Shift', r => roman(r.shifts)], ['Wage', r => +r.rate], ['Total', r => r.total], ['Status', r => r.status]];
+  const actions = ['', () => '', r => html`<span class="no-print"><button class="lk" onClick=${() => editWork(r.w)}>Edit</button><button class="lk" onClick=${() => del('works', r.work_id)}>Delete entry</button></span>`];
+  const EBAL = [['Employee', e => e.name, who], ['Shifts', e => roman(e.shifts)], ['Earnings', e => e.earned], ['Advances', e => e.advance], ['Salary paid', e => e.salary], ['Balance', e => e.balance]];
+  const CBAL = [['Customer', c => c.name, c => html`<button class="underline" onClick=${() => nav('Customer',c.id)}>${c.name}</button>`], ['Mobile', c => c.mobile || ''], ['Address', c => c.address || ''], ['Works', c => c.jobs], ['Billed', c => c.billed], ['Received', c => c.received], ['Pending', c => c.balance]];
+
+  const stat = (l,v) => html`<div key=${l} class="box border-l-4 border-l-amber-400"><div class="text-sm text-slate-500">${l}</div><div class="text-2xl font-bold">${v}</div></div>`;
+  const bars = (title, items, f2) => { const max = Math.max(1, ...items.map(x => x[1])); return html`<div class="box"><h2 class="font-bold mb-3">${title}</h2>${items.map(([l,v]) => html`<div key=${l} class="flex items-center gap-2 text-sm mb-2"><span class="w-20">${l}</span><div class="grow"><div class="h-4 bg-teal-700 rounded" style=${{width: v/max*100 + '%'}}></div></div><span class="w-20 text-right">${f2(v)}</span></div>`)}</div>` };
+
+  let view;
+  if (page === 'Dashboard') {
+    const now = d.rows.filter(r => r.date === today());
+    const week = [6,5,4,3,2,1,0].map(n => { const x = new Date(); x.setDate(x.getDate()-n); return day(x) });
+    view = html`<div class="grid grid-cols-2 lg:grid-cols-4 gap-3">${[['Total employees', d.employees.length], ['Active employees', d.employees.filter(e => e.active).length], ["Today's workers", new Set(now.map(r => r.employee_id)).size], ["Today's shifts", roman(sum(now, r => r.shifts))], ['Work sites', new Set(d.works.map(w => (w.site + '|' + (w.address || '')).toLowerCase())).size], ['Customer payments', rs(sum(d.receipts, r => r.amount))], ['Pending worker payments', rs(sum(d.employees, e => Math.max(0,e.balance)))], ['Outstanding from customers', rs(sum(d.customers, c => Math.max(0,c.balance)))]].map(x => stat(...x))}</div>
+      <div class="grid lg:grid-cols-2 gap-3">${bars('Shifts, last 7 days', week.map(k => [show(k).slice(0,5), sum(d.rows.filter(r => r.date === k), r => r.shifts)]), roman)}
+      ${bars('Money received, last 7 days', week.map(k => [show(k).slice(0,5), sum(d.receipts.filter(r => r.date === k), r => r.amount)]), rs)}</div>`;
+  } else if (page === 'Employees') {
+    const e = d.emp[id];
+    view = html`<${Form} key=${id || 'new'} fields=${EMP} label=${e ? 'Save changes' : 'Add employee'} init=${e ? {...e, active: e.active ? 'Active' : 'Inactive'} : {name:'', rate:'', joined:today(), active:'Active'}} onSave=${async v => { await saveEmp(v, id); setId(null) }}/>
+      <input class="in" placeholder="Search by name" value=${q} onChange=${x => setQ(x.target.value)}/>
+      <${Table} name="employees" rows=${d.employees.filter(x => has(x.name,q))} cols=${[['Name', x => x.name, who], ['Mobile', x => x.mobile || ''], ['Address', x => x.address || ''], ['Rate', x => +x.rate], ['Joined', x => x.joined, x => show(x.joined)], ['Status', x => x.active ? 'Active' : 'Inactive'], ['', () => '', x => html`<button class="lk" onClick=${() => { setId(x.id); scrollTo(0,0) }}>Edit</button><button class="lk" onClick=${() => del('employees',x.id)}>Delete</button>`]]}/>`;
+  } else if (page === 'Gallery') {
+    view = html`<input class="in" placeholder="Search by name" value=${q} onChange=${x => setQ(x.target.value)}/><div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">${d.employees.filter(e => has(e.name,q)).map(e => html`<div key=${e.id} class="box flex flex-col items-center gap-1"><${Photo} e=${e} c="w-28 h-28 text-4xl"/><b>${e.name}</b><span>${e.mobile}</span><span>Shifts: ${roman(e.shifts)}</span><span>Balance: ${rs(e.balance)}</span><button class="btn mt-2" onClick=${() => nav('Employee',e.id)}>View profile</button></div>`)}</div>`;
+  } else if (page === 'Employee' && d.emp[id]) {
+    const e = d.emp[id];
+    view = html`<div class="box flex gap-4 items-center"><${Photo} e=${e} c="w-20 h-20 text-3xl"/><div><h2 class="text-xl font-bold">${e.name}</h2><p>${e.mobile} ${e.address}</p><p>Joined ${show(e.joined)}, ${rs(e.rate)} per shift</p></div></div>
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">${[['Total shifts',roman(e.shifts)],['Total earnings',rs(e.earned)],['Advances',rs(e.advance)],['Payments received',rs(e.paid)],[e.balance < 0 ? 'Paid in excess' : 'Remaining balance',rs(Math.abs(e.balance))]].map(x => stat(...x))}</div>
+      <${Form} key=${id} label="Add payment" fields=${[['date','Date','date',true],['amount','Amount (₹)','number',true],['type','Type',['Advance','Salary']],['note','Description']]} init=${{date:today(), amount:'', type:'Advance', note:''}} onSave=${v => put('payments', {...v, employee_id:id})}/>
+      <${Table} name="payments" rows=${d.payments.filter(p => p.employee_id === id)} cols=${[['Date', p => p.date, p => show(p.date)], ['Type', p => p.type], ['Amount', p => +p.amount], ['Description', p => p.note || ''], ['', () => '', p => html`<button class="lk" onClick=${() => del('payments',p.id)}>Delete</button>`]]}/>
+      <${Table} name="work-history" rows=${d.rows.filter(r => r.employee_id === id)} cols=${[...WORK, actions]}/>`;
+  } else if (page === 'Add work') {
+    view = html`<${WorkForm} key=${edit?.id || 'new'} d=${d} edit=${edit} done=${async () => { await load(); nav('Records') }}/>`;
+  } else if (page === 'Records') {
+    const range = n => { const a = new Date(); if (n === 'week') a.setDate(a.getDate() - (a.getDay()+6)%7); if (n === 'month') a.setDate(1); setF({...f, from:day(a), to:today()}) };
+    const rows = d.rows.filter(r => (!f.from || r.date >= f.from) && (!f.to || r.date <= f.to) && (!f.customer || r.c.id == f.customer) && (!f.emp || r.e.id == f.emp) && has([r.work_id,r.c.name,r.w.site,r.e.name,r.status,r.w.description].join(' '), f.q)).reverse();
+    const pick = (k,l,a) => html`<select class="in" value=${f[k]} onChange=${e => setF({...f,[k]:e.target.value})}><option value="">${l}</option>${a.map(x => html`<option key=${x.id} value=${x.id}>${x.name}</option>`)}</select>`;
+    const box = (k,t,l) => html`<label class="text-sm">${l}<input class="in" type=${t} value=${f[k]} onChange=${e => setF({...f,[k]:e.target.value})}/></label>`;
+    view = html`<div class="box grid sm:grid-cols-3 gap-2 no-print">${box('from','date','From')}${box('to','date','To')}${box('q','search','Search')}${pick('customer','All customers',d.customers)}${pick('emp','All employees',d.employees)}
+      <div>${[['today','Daily'],['week','Weekly'],['month','Monthly']].map(([k,l]) => html`<button key=${k} class="lk" onClick=${() => range(k)}>${l}</button>`)}<button class="lk" onClick=${() => setF({from:'',to:'',customer:'',emp:'',q:''})}>Clear</button></div></div>
+      <p class="font-bold">Shifts ${roman(sum(rows, r => r.shifts))}, wages ${rs(sum(rows, r => r.total))}</p><${Table} name="work-records" rows=${rows} cols=${[...WORK, actions]}/>`;
+  } else if (page === 'Customers') {
+    const c = d.cus[id];
+    view = html`<${Form} key=${id || 'new'} fields=${CUST} label=${c ? 'Save changes' : 'Add customer'} init=${c || {name:''}} onSave=${async v => { await saveCust(v,id); setId(null) }}/>
+      <${Table} name="customers" rows=${d.customers} cols=${[...CBAL, ['', () => '', x => html`<button class="lk" onClick=${() => setId(x.id)}>Edit</button><button class="lk" onClick=${() => del('customers',x.id)}>Delete</button>`]]}/>`;
+  } else if (page === 'Customer' && d.cus[id]) {
+    const c = d.cus[id];
+    view = html`<h2 class="text-xl font-bold">${c.name}</h2><div class="grid grid-cols-3 gap-3">${[['Billed',rs(c.billed)],['Received',rs(c.received)],['Pending',rs(c.balance)]].map(x => stat(...x))}</div>
+      <${Form} key=${id} label="Add money received" fields=${[['date','Date','date',true],['amount','Amount (₹)','number',true],['note','Description']]} init=${{date:today(), amount:'', note:''}} onSave=${v => put('receipts', {...v, customer_id:id})}/>
+      <${Table} name="receipts" rows=${d.receipts.filter(r => r.customer_id === id)} cols=${[['Date', r => r.date, r => show(r.date)], ['Amount', r => +r.amount], ['Description', r => r.note || ''], ['', () => '', r => html`<button class="lk" onClick=${() => del('receipts',r.id)}>Delete</button>`]]}/>`;
+  } else {
+    const inR = x => (!f.from || x >= f.from) && (!f.to || x <= f.to);
+    const rows = d.rows.filter(r => inR(r.date)), works = d.works.filter(w => inR(w.work_date));
+    const group = (a, key) => Object.entries(a.reduce((m,x) => ((m[key(x)] ||= []).push(x), m), {})).sort().map(([k,v]) => ({k,v}));
+    const summary = (label, key, fmt = k => k) => [group(rows,key), [[label, g => g.k, g => fmt(g.k)], ['Workers', g => new Set(g.v.map(r => r.employee_id)).size], ['Shifts', g => roman(sum(g.v, r => r.shifts))], ['Wages', g => sum(g.v, r => r.total)]]];
+    const R = {
+      'Daily work': () => summary('Date', r => r.date, show),
+      'Monthly work': () => summary('Month', r => r.date.slice(0,7)),
+      'Employee shifts': () => summary('Employee', r => r.e.name),
+      'Employee payments': () => [d.payments.filter(p => inR(p.date)), [['Date', p => p.date, p => show(p.date)], ['Employee', p => d.emp[p.employee_id].name], ['Type', p => p.type], ['Amount', p => +p.amount], ['Description', p => p.note || '']]],
+      'Employee balances': () => [d.employees, EBAL],
+      'Customer work': () => summary('Customer', r => r.c.name),
+      'Customer outstanding': () => [d.customers.filter(c => c.balance > 0), CBAL],
+      'Business income': () => [group([...works.map(w => ({m:w.work_date.slice(0,7), bill:+w.bill, got:0, wage:sum(rows.filter(r => r.work_id === w.id), r => r.total)})), ...d.receipts.filter(r => inR(r.date)).map(r => ({m:r.date.slice(0,7), bill:0, got:+r.amount, wage:0}))], x => x.m),
+        [['Month', g => g.k], ['Billed', g => sum(g.v, x => x.bill)], ['Received', g => sum(g.v, x => x.got)], ['Wages', g => sum(g.v, x => x.wage)], ['Billed minus wages', g => sum(g.v, x => x.bill - x.wage)]]]
+    };
+    const [data, cols] = R[rep]();
+    view = html`<div class="box grid sm:grid-cols-3 gap-2 no-print"><select class="in self-end" value=${rep} onChange=${e => setRep(e.target.value)}>${Object.keys(R).map(k => html`<option key=${k}>${k}</option>`)}</select>
+      ${['from','to'].map(k => html`<label key=${k} class="text-sm">${k === 'from' ? 'From' : 'To'}<input type="date" class="in" value=${f[k]} onChange=${e => setF({...f,[k]:e.target.value})}/></label>`)}</div>
+      <p class="font-bold">${rep} report ${rep.match(/balances|outstanding/) ? 'as of ' + show(today()) : ''}</p><${Table} key=${rep} name=${rep.replace(/ /g,'-')} rows=${data} cols=${cols}/>`;
+  }
+
+  return html`<div class="md:flex min-h-screen">
+    <aside class="no-print bg-teal-950 text-white md:w-52 p-3 shrink-0">
+      <div class="flex justify-between font-bold text-lg p-2">Labour Manager<button class="md:hidden" aria-label="Menu" onClick=${() => setMenu(!menu)}>☰</button></div>
+      <nav class="${menu ? '' : 'hidden'} md:block">${['Dashboard','Add work','Records','Employees','Gallery','Customers','Reports'].map(p => html`<button key=${p} class="block w-full text-left rounded p-2 ${page === p ? 'bg-amber-400 text-slate-900' : ''}" onClick=${() => nav(p)}>${p}</button>`)}
+        <button class="block w-full text-left p-2" onClick=${() => db.auth.signOut()}>Log out</button></nav></aside>
+    <main class="grow min-w-0 p-3 md:p-6 space-y-3"><h1 class="text-2xl font-bold">${page}</h1>${view}</main></div>`;
+}
+
+function Root() {
+  const [s, setS] = useState(undefined);
+  useEffect(() => { db.auth.getSession().then(({data}) => setS(data.session)); db.auth.onAuthStateChange((_,x) => setS(x)) }, []);
+  if (s === undefined) return null;
+  if (s) return html`<${App} key=${s.user.id}/>`;
+  return html`<div class="max-w-2xl mx-auto p-4 mt-16"><h1 class="text-2xl font-bold mb-3">Labour Manager</h1>
+    <${Form} label="Log in" fields=${[['email','Email','email',true],['password','Password','password',true]]} init=${{email:'',password:''}} onSave=${v => run(db.auth.signInWithPassword(v))}/></div>`;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${Root}/>`);
+</script></body></html>
